@@ -599,6 +599,15 @@ bool BleObdSource::bindChars() {
   if (!echoOff) { bleStep("ATE0 FAIL"); Serial.println("   ATE0 failed — abandon connect"); return false; }
   atInit("ATL0\r", 1000);
   atInit("ATS0\r", 1000);
+  // Arm automatic protocol discovery. ATZ does not leave every adapter with a
+  // usable stored protocol. On an OBDX Pro GT (Nordic UART, ELM327 v2.1
+  // emulation) every request returns NO DATA at the ATST ceiling until ATSP is
+  // sent -- measured from a factory-fresh state and again after a vendor
+  // firmware update, so it is inherent, not stale NVS. The ELM327 spec treats
+  // ATSP as persistent across ATZ, which is why relying on it looked safe, but
+  // it is not portable. One extra command per connect, and a no-op on adapters
+  // that were already discovering.
+  atInit("ATSP0\r", 1000);
   // Response-timing tune (best-effort — parser is unaffected if either is
   // ignored). By default the ELM idles ~205 ms after every reply waiting for
   // more responders before printing '>', even on physically-addressed 7E0/7E2

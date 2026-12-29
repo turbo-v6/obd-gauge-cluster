@@ -21,7 +21,10 @@ LV_O   := $(patsubst $(LVGL)/src/%.c,obj/lvgl/%.o,$(LV_C))
 APP_CPP:= $(SRC)/ui.cpp $(SRC)/readouts.cpp $(SRC)/vehicle_active.cpp $(SRC)/vehicle_registry.cpp \
           $(wildcard $(SRC)/vehicles/*.cpp) \
           $(SRC)/gauge_model.cpp $(SRC)/nav_model.cpp \
-          $(SRC)/pid_decode.cpp $(SRC)/settings_menu.cpp $(SRC)/rtc.cpp $(SRC)/history.cpp $(SRC)/settings.cpp $(SRC)/alarm_holdoff.cpp $(SRC)/solar.cpp main.cpp
+          $(SRC)/pid_decode.cpp $(SRC)/settings_menu.cpp $(SRC)/rtc.cpp $(SRC)/history.cpp $(SRC)/settings.cpp $(SRC)/alarm_holdoff.cpp $(SRC)/solar.cpp $(SRC)/settings_ui.cpp $(SRC)/touch_layout.cpp $(SRC)/touch_nav.cpp $(SRC)/gps/gps_ui.cpp \
+          $(SRC)/gps/format.cpp $(SRC)/gps/label_place.cpp $(SRC)/gps/gps_policy.cpp $(SRC)/gps/geo.cpp \
+          $(SRC)/gps/localtime.cpp $(SRC)/gps/arrows.cpp $(SRC)/gps/heading.cpp $(SRC)/gps/camera_db.cpp \
+          $(SRC)/gps/map_store.cpp $(SRC)/gps/map_render.cpp $(SRC)/gps/map_warp.cpp main.cpp
 APP_O  := $(patsubst %.cpp,obj/app/%.o,$(notdir $(APP_CPP)))
 
 snapshot: $(LV_O) $(APP_O)
@@ -34,18 +37,28 @@ obj/lvgl/%.o: $(LVGL)/src/%.c
 # Every header the app objects can include. Listed wholesale rather than tracked
 # per-file with -MMD: 18 translation units rebuild in seconds, and a snapshot
 # tool that renders the README images must never be subtly out of date.
-APP_H  := $(wildcard $(SRC)/*.h) $(wildcard $(SRC)/vehicles/*.h) $(wildcard $(INC)/*.h) Arduino.h
+APP_H  := $(wildcard $(SRC)/*.h) $(wildcard $(SRC)/gps/*.h) $(wildcard $(SRC)/vehicles/*.h) $(wildcard $(INC)/*.h) Arduino.h
 
 # App objects land in a flat obj/app/ but their sources are spread across $(SRC)
-# and $(SRC)/vehicles, so the prerequisite is recovered from APP_CPP by name via
-# secondary expansion. This rule previously declared NO prerequisites at all:
-# once obj/app was populated, make answered "'snapshot' is up to date" after any
-# src/ edit and ./snapshot re-emitted the OLD pixels — a silent way to commit
-# stale README renders. Keep the prerequisites.
-.SECONDEXPANSION:
-obj/app/%.o: $$(filter %/$$*.cpp %$$*.cpp,$(APP_CPP)) $(APP_H)
+# and $(SRC)/vehicles, so one explicit rule is generated per entry in APP_CPP,
+# naming that exact source as the first prerequisite. This rule previously
+# declared NO prerequisites at all: once obj/app was populated, make answered
+# "'snapshot' is up to date" after any src/ edit and ./snapshot re-emitted the
+# OLD pixels — a silent way to commit stale README renders. Keep the
+# prerequisites.
+#
+# Not a pattern rule with .SECONDEXPANSION and $$(filter ...$$*...): on the
+# ubuntu-26.04 runner that filter came back empty, so $< fell through to the
+# first header in APP_H and every object was "compiled" from alarm_ack.h —
+# a precompiled header the linker then rejected. Not vpath either: src/main.cpp
+# and this tool's main.cpp share a name, and which one vpath picks would hang
+# on lookup order.
+define APP_RULE
+obj/app/$(notdir $(1:.cpp=.o)): $(1) $(APP_H)
 	@mkdir -p obj/app
-	$(CXX) $(CXXFLAGS) -c $< -o $@
+	$$(CXX) $$(CXXFLAGS) -c $$< -o $$@
+endef
+$(foreach src,$(APP_CPP),$(eval $(call APP_RULE,$(src))))
 
 clean:
 	rm -rf obj snapshot *.ppm

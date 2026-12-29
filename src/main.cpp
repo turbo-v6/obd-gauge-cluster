@@ -21,12 +21,17 @@
 #include "board_caps.h"
 #include "ota_portal.h"
 #include "ota_update.h"
+#include "fw_upload.h"
 #include "fw_git.h"
 #include "boot_banner.h"
 #include "vehicle_active.h"
 #include "vehicle_registry.h"
 #include "pid_decode.h"        // effectiveTankGal — the mock build gets it no other way
 #include "vin.h"
+#include "gps/camera_update.h"
+#include "gps/gps_app.h"       // clock, location and cameras from an optional GPS
+#include "gps/gps_input.h"
+#include "gps/gps_policy.h"    // nextCamRange
 #ifndef FW_DATE
 #define FW_DATE __DATE__
 #endif
@@ -57,6 +62,30 @@
 // Costs 8 KB of internal SRAM for the whole uptime — task stacks are not
 // reclaimed when idle. The [BOOT] banner's heap figure shows the real delta.
 size_t getArduinoLoopTaskStackSize(void) { return 16384; }
+
+#if !MOCK_OBD
+// Roll back a freshly installed image that does not survive its first 20 s.
+//
+// The core's initArduino() approves the image before setup() even runs unless
+// this returns true, so the 20 s check in loop() never had anything to decide.
+// C linkage: the core's weak definition is in a .c file. Verify with nm after
+// building: the symbol must read T, not W. Not in mock builds, which have no
+// loop() check and would be rolled back on every restart.
+extern "C" bool verifyRollbackLater() { return true; }
+
+// Approve the running image. Also called before every DELIBERATE restart: until
+// the image is approved, the bootloader takes any restart for a crash and goes
+// back to the old version. The watchdog restart must not call this.
+static void confirmRunningImage() {
+  static bool done = false;
+  if (done) return;
+  done = true;
+  esp_ota_mark_app_valid_cancel_rollback();
+  Serial.println("[OTA] running image marked valid (rollback cancelled)");
+}
+#else
+static void confirmRunningImage() {}
+#endif
 
 // Unknown/empty registry key (fresh device) falls back to the Generic profile.
 extern const VehicleProfile GENERIC_PROFILE;
@@ -89,6 +118,8 @@ namespace buttonInput { MenuAction consumeMenuAction(); bool consumeVehicleCommi
 static void inputTaskCore0(void* /*arg*/) {
   for (;;) {
     buttonInput::update(navState);   // encoder / buttons -> navState (under navMux)
+    buttonInput::serviceRtc(navState);   // outside update(), which stops early with no knob
+    gpsInput::poll();
     vTaskDelay(pdMS_TO_TICKS(3));
   }
 }
@@ -102,6 +133,7 @@ static volatile uint32_t g_obdHeartbeat = 0;
 // The core-0 OBD task idles (but keeps its heartbeat alive) so nothing else
 // touches the radio; both flows end in ESP.restart(), so there is no resume path.
 static volatile bool g_suspendObd = false;
+static volatile bool g_obdIdle = false;   // the task's answer: it has left poll() and will not return to it
 
 // Kick from long synchronous core-0 diagnostics (the 'x' scan / 'g' probe run
 // hundreds of probes inside ONE poll(); see wdt_kick.h) so a slow-but-healthy
@@ -111,7 +143,7 @@ void obdWatchdogKick() { g_obdHeartbeat = millis(); }
 static void obdTaskCore0(void* /*arg*/) {
   for (;;) {
     g_obdHeartbeat = millis();
-    if (g_suspendObd) { vTaskDelay(pdMS_TO_TICKS(100)); continue; }   // OTA owns WiFi
+    if (g_suspendObd) { g_obdIdle = true; vTaskDelay(pdMS_TO_TICKS(100)); continue; }   // OTA owns WiFi
     g_obd.poll(millis());   // drives BT connect + ELM queries (may block while connecting)
 #if HAS_SD_LOG
     // CSV logging (core 0). Wall-clock from the input task's cached RTC, under navMux.
@@ -122,6 +154,23 @@ static void obdTaskCore0(void* /*arg*/) {
 #endif
     vTaskDelay(pdMS_TO_TICKS(3));
   }
+}
+
+// Stop OBD for good and wait until the task has really stopped (core 1). A fixed
+// 150 ms wait used to stand here, but a poll() that is searching for the adapter
+// takes seconds: freeing the BLE stack under it crashed the board. False = it did
+// not stop in time, and the caller must not touch BLE.
+static bool suspendObd(void (*pump)(const char*)) {
+  g_suspendObd = true;
+#if defined(BLE_OBD) && !defined(MOCK_OBD)
+  g_obd.requestStop();
+#endif
+  // Normally well under a second; a connect in progress can take 4 s. The limit is
+  // for a call that never returns.
+  const uint32_t t0 = millis();
+  while (!g_obdIdle && millis() - t0 < 20000) { pump("Stopping OBD..."); delay(20); }
+  Serial.printf("[OBD] %s after %u ms\n", g_obdIdle ? "stopped" : "NOT stopped", (unsigned)(millis() - t0));
+  return g_obdIdle;
 }
 
 // Handles for the stack instrumentation. loopTaskHandle is a real global in the
@@ -246,7 +295,11 @@ void setup() {
   theme = settings.night ? Theme::Night : Theme::Day;
   display::setBacklight(settings.brightnessPct);
   ui::begin(settings);
-  buttonInput::begin();  // bring up the Modulino encoder on I2C; no-op if absent
+  gpsApp::begin(settings);   // after ui::begin()
+  gpsInput::begin();         // GPS UART; harmless with no GPS fitted
+  buttonInput::begin();  // the Modulino encoder and the touch panel, both on I2C
+  ui::setKnob(buttonInput::present());
+  buttonInput::setTouchPages(settings.touchPages);
 #if HAS_SD_LOG
   sdBegin();             // init microSD (HSPI) for CSV logging
 #endif
@@ -283,7 +336,7 @@ void setup() {
 
   // Input + OBD as separate core-0 tasks; input at higher priority (2 vs 1) so a
   // blocking connect can't starve the encoder. LVGL render stays on core 1 (loop).
-  xTaskCreatePinnedToCore(inputTaskCore0, "input_core0", 3072, nullptr, 2, &s_inputTask, 0);
+  xTaskCreatePinnedToCore(inputTaskCore0, "input_core0", 4096, nullptr, 2, &s_inputTask, 0);
   // 8192 (was 4096): the VIN read on connect (readVinOverIo -> parseVinReply,
   // std::string/vector parsing with exception-cleanup frames) runs on top of the
   // already-deep BLE-connect path and overflowed a 4096-byte stack, crashing
@@ -338,12 +391,7 @@ void loop() {
   // bootloader keeps it. A freshly-OTA'd image that crashes before this is rolled
   // back to the previous partition on the next boot (needs the IDF bootloader
   // rollback config; harmless no-op otherwise, and on a non-pending image).
-  static bool otaConfirmed = false;
-  if (!otaConfirmed && now > 20000) {
-    otaConfirmed = true;
-    esp_ota_mark_app_valid_cancel_rollback();
-    Serial.println("[OTA] running image marked valid (rollback cancelled)");
-  }
+  if (now > 20000) confirmRunningImage();
 #endif
 
 #if !MOCK_OBD
@@ -488,6 +536,21 @@ void loop() {
       saveSettings(settings);
       Serial.printf("[UNITS] %s\n", settings.metric ? "metric" : "imperial");
       break;
+    case MenuAction::ToggleTouchPages:
+      settings.touchPages = !settings.touchPages;
+      buttonInput::setTouchPages(settings.touchPages);
+      saveSettings(settings);
+      break;
+    case MenuAction::CycleCameraRange:
+      settings.camRange = nextCamRange(settings.camRange);
+      saveSettings(settings);
+      break;
+    case MenuAction::ToggleLocation:
+      if (settings.geoAuto && !geoValid(settings.geo)) break;   // nothing typed in to switch to
+      settings.geoAuto = !settings.geoAuto;
+      saveSettings(settings);
+      Serial.printf("[GPS] location %s\n", settings.geoAuto ? "auto" : "manual");
+      break;
     case MenuAction::ToggleLogging:
       settings.logging = !settings.logging;
       saveSettings(settings);
@@ -508,14 +571,23 @@ void loop() {
       break;
 #if HAS_OTA
     case MenuAction::OpenWifiSetup:
+    case MenuAction::UpdateCameras:
+    case MenuAction::UpdateFile:
     case MenuAction::CheckUpdate: {
-      // Both flows run BLOCKING here on core 1 (they own the screen anyway)
+      // These flows run BLOCKING here on core 1 (they own the screen anyway)
       // with the OBD task idled so nothing else touches the WiFi radio. The
-      // pump keeps LVGL served so status text actually paints. Both flows end
+      // pump keeps LVGL served so status text actually paints. They all end
       // in a restart — the cleanest way back to a normal radio/OBD state
       // (the knob's WiFi must rejoin the adapter's AP from scratch anyway).
-      g_suspendObd = true;
-      delay(150);                          // let an in-flight poll() finish
+      confirmRunningImage();               // they end in a restart, maybe within 20 s of boot
+      ui::hideSettings();
+      buttonInput::setCard(true);          // for good: the screen is ours until the restart
+      auto pump = [](const char* msg) { ui::showStatus(msg, theme); display::tick(); };
+      if (!suspendObd(pump)) {             // never free the BLE stack while it is in use
+        pump("OBD is busy\nRestarting. Please try again");
+        delay(3000);
+        ESP.restart();
+      }
 #if defined(BLE_OBD) && !defined(MOCK_OBD)
       // Suspending the OBD task stops POLLING, not the BLE stack: NimBLE stays
       // initialised and keeps scanning/connecting underneath the TLS handshake,
@@ -524,10 +596,12 @@ void loop() {
       // ESP.restart(), which brings BLE back clean.
       g_obd.shutdownForOta();
 #endif
-      ui::hideMenu();
-      auto pump = [](const char* msg) { ui::showStatus(msg, theme); display::tick(); };
       if (menuAct == MenuAction::OpenWifiSetup) {
         otaPortalRun(pump);
+      } else if (menuAct == MenuAction::UpdateCameras) {
+        cameraUpdate(pump);
+      } else if (menuAct == MenuAction::UpdateFile) {
+        fwUploadRun(pump);
       } else {
         // otaCheckUpdate() reboots itself internally on SUCCESS (and calls
         // otaPersistStackMins() there before doing so — see that function's
@@ -536,7 +610,7 @@ void loop() {
         otaCheckUpdate(pump, settings.geo);
       }
       Serial.println("[OTA] flow done — restarting");
-      // Reached for OpenWifiSetup always, and for CheckUpdate on every exit
+      // Reached for OpenWifiSetup, UpdateCameras and UpdateFile always, and for CheckUpdate on every exit
       // except the internal-restart SUCCESS path (see above) — so this is
       // the one-and-only persist call for those paths, same helper the
       // success path uses.
@@ -584,9 +658,11 @@ void loop() {
       }
       snprintf(v, sizeof v, "VERSION\n\nbuild %s\n%s\nenv %s\nOTA: obd-gauge-cluster\n\n%s",
                FW_DATE, FW_VERSION, OTA_ENV, stk);
-      ui::hideMenu();
+      ui::hideSettings();
+      buttonInput::setCard(true);          // until the next frame is drawn
+      // Not longer: alarms are not checked while it shows. A tap or a press closes it.
       uint32_t t0 = millis();
-      while ((int32_t)(millis() - (t0 + 4000)) < 0) {
+      while ((int32_t)(millis() - (t0 + 4000)) < 0 && !buttonInput::consumeCardTap()) {
         ui::showStatus(v, theme);
         display::tick();
         delay(30);
@@ -645,6 +721,7 @@ void loop() {
       Serial.printf("[VEHICLE] locked to %s (%s) — restarting\n", key, profileLabelAt(vehSel - 1));
     }
     saveSettings(settings);
+    confirmRunningImage();
     delay(100);
     ESP.restart();
   }
@@ -658,6 +735,29 @@ void loop() {
   buttonInput::lockNav();
   snap = navState;
   buttonInput::unlockNav();
+
+  // Once after start-up: offer to update an old camera list. Goes away by itself
+  // after 20 s or as soon as the truck moves; never starts anything unasked.
+  {
+    static uint32_t askedMs = 0;
+    static bool askDone = false;
+    if (!askDone && now > 9000) {
+      if (snap.view == View::Quad && gpsApp::askUpdateNow()) {
+        askedMs = now;
+        buttonInput::lockNav();
+        if (navState.view == View::Quad) navState.view = View::AskUpdate;
+        buttonInput::unlockNav();
+      }
+      askDone = now > 60000 || askedMs;           // the clock may take a moment to be known
+    }
+    if (snap.view == View::AskUpdate && askedMs && (now - askedMs > 20000 || gpsApp::driving())) {
+      buttonInput::lockNav();
+      if (navState.view == View::AskUpdate) navState.view = View::Quad;
+      buttonInput::unlockNav();
+    }
+  }
+
+  gpsApp::tick(now, settings, snap, theme == Theme::Night);   // before the theme: it may update the location
 
   // Resolve the active night theme each tick (tri-state: Auto follows the RTC
   // solar calc; Day/Night are pins; Auto with an unset RTC holds steady). This
@@ -693,6 +793,7 @@ void loop() {
     ui::showSplash(snap.rtcNow, snap.rtcValid);
   } else if (now - lastRender >= 80 || navChanged) {
     ui::hideSplash();
+    buttonInput::setCard(false);
     lastRender = now;
     lastView = snap.view; lastPage = snap.quadPage; lastFocus = snap.focus;
     lastMenuSel = snap.menu.sel;
@@ -756,27 +857,17 @@ void loop() {
         settings.vehicleKey[sizeof settings.vehicleKey - 1] = '\0';
         saveSettings(settings);
         Serial.printf("[VIN] auto-detected %s — restarting\n", target);
+        confirmRunningImage();
         delay(100);
         ESP.restart();
       }
     }
 
 #if HAS_KNOB_MENU
-    // Settings / time-set / picker overlays (top layer; independent of link
-    // state). Hide-every-other-one-then-show, rather than each branch naming
-    // the overlays it must hide: that pattern needs N-1 correct calls in every
-    // one of N branches, and adding a fourth overlay made it four chances per
-    // branch to leave a stale full-screen label covering the gauges.
-    if (snap.view != View::Menu)        ui::hideMenu();
-    if (snap.view != View::TimeSet)     ui::hideTimeSet();
-    if (snap.view != View::VehiclePick) ui::hideVehiclePick();
-    if (snap.view != View::TankPick)    ui::hideTankPick();
-
-    if      (snap.view == View::Menu)    ui::showMenu(snap.menu, settings, theme, snap.rtcNow);
-    else if (snap.view == View::TimeSet) ui::showTimeSet(snap.editDt, snap.editField, theme);
-    else if (snap.view == View::VehiclePick)
-      ui::showVehiclePick(snap.vehSel, settings.vehicleAuto, theme);
-    else if (snap.view == View::TankPick) ui::showTankPick(snap.tank, theme);
+    // Settings screens (top layer; independent of link state).
+    char date[12];
+    gpsApp::cameraDate(date, sizeof date);
+    ui::showSettings(snap, settings, theme, date);
 #endif
 
     // Choose screen by OBD link state.
@@ -805,12 +896,25 @@ void loop() {
       static uint32_t linkUpSince = 0;
       if (!linkSeen) { linkSeen = true; linkUpSince = now; }
       ui::suppressAlarms(now - linkUpSince < 10000);
+      ui::render(gauges, snap, theme, history, settings.metric);
       ui::showStatus(nullptr);
+    } else if (snap.view == View::AskUpdate) {
+      ui::suppressAlarms(true);                             // link down: a press answers the question
+      ui::render(gauges, snap, theme, history, settings.metric);
+      ui::hideStatusUnlinked();                             // the question is a settings screen
+    } else if (snap.view == View::GpsStatus || snap.view == View::Cameras) {
+      // These pages do not need the OBD link. Alarms stay off: with the link down
+      // the values are old, and one that was up when it dropped must not return.
+      ui::suppressAlarms(true);
+      ui::hideStatusUnlinked();
       ui::render(gauges, snap, theme, history, settings.metric);
     } else {
 #if defined(BLE_OBD)
       char status[256];
-      formatConnStatus(g_obd.connStatus(), now, status, sizeof status);
+      if (!buttonInput::present() && buttonInput::touchFound())
+        formatConnStatus(g_obd.connStatus(), now, status, sizeof status, "press and hold for settings");
+      else
+        formatConnStatus(g_obd.connStatus(), now, status, sizeof status);
       { extern volatile char g_bleStep[48]; extern char g_bleScan[240];  // BRING-UP: step + devices seen
         size_t l = strlen(status);
         snprintf(status + l, sizeof status - l, "\n[%s]\n%s", (const char*)g_bleStep, g_bleScan); }

@@ -69,7 +69,8 @@ unchecked.
 ## What it does
 
 Tiles grouped by task, one page at a time. One rotary knob drives everything: turn to move,
-press to zoom a tile, hold for settings. Out-of-range values turn amber, then red.
+press to zoom a tile, hold for settings. **No knob? The gauge uses its touchscreen instead**
+([how](#with-or-without-the-knob)). Out-of-range values turn amber, then red.
 
 **Every screenshot below is the GMC Sierra Duramax profile — 7 pages, 27 tiles.** Other
 vehicles ship fewer and different pages; see [Vehicles it works on](#vehicles-it-works-on).
@@ -89,7 +90,7 @@ vehicles ship fewer and different pages; see [Vehicles it works on](#vehicles-it
 | ![TRIP](docs/images/page4_day.png) | ![DIAGNOSTICS](docs/images/page5_day.png) | ![MISCELLANEOUS](docs/images/page6_day.png) |
 | Instant + average economy | Air flow · EGR valve · charge air · intake | Speed · voltage · oil temp |
 
-Press the knob to zoom one tile, with a rolling trend graph coloured by alarm zone — a
+Press the knob, or tap a tile, to zoom it, with a rolling trend graph coloured by alarm zone — a
 **5-minute** window. The theme follows
 sunrise and sunset from the on-board clock; units switch imperial/metric.
 
@@ -114,6 +115,47 @@ Everything logs to a microSD card at 1 Hz. **Full detail** — every tile, the a
 status-bar states: [`docs/DISPLAY.md`](docs/DISPLAY.md). **The layout is editable** (one table
 in the vehicle profile): [`docs/CUSTOMIZING-VIEWS.md`](docs/CUSTOMIZING-VIEWS.md).
 
+### With or without the knob
+
+The knob is optional. The gauge looks for it at start-up, and with none connected it works by touch.
+It is the same firmware.
+
+| Touch | Does |
+| :--- | :--- |
+| Swipe left or right | Next or previous page |
+| Tap a tile | Zoom it. Tap again to go back |
+| Press and hold | Settings |
+| Tap an alarm | Dismiss it |
+
+| Settings | Date and time |
+| :---: | :---: |
+| ![Settings by touch, with large rows](docs/images/touch_settings.png) | ![Setting the clock by touch](docs/images/touch_clock.png) |
+
+**The knob is better while driving:** you can use it without looking, and a touchscreen you can not.
+Leaving it out saves two parts.
+
+**With a knob you have both in the settings:** turn or tap. On the gauge pages touch is off, so
+brushing the screen changes nothing. **Settings → Touch** turns it on there too.
+
+### With an optional GPS
+
+Plug in a GPS receiver and the gauge sets its own clock, time zone and night mode location. It also
+adds a page of arrows to known license plate cameras, with the distance to each.
+
+| Cameras page | GPS status |
+| :---: | :---: |
+| ![Arrows to nearby license plate cameras, with distances](docs/images/cameras.png) | ![GPS fix, satellites and signal bars](docs/images/gps_status.png) |
+| The nearest camera is red. Up is the front of your vehicle | Fix, position, satellites and antenna |
+
+- **You download the camera list yourself,** over WiFi, from the settings menu. It covers the United
+  States, volunteers make it, and it is not complete.
+- **No history of where you drive.** One location is stored, and it is never sent anywhere.
+- A **street map** behind the arrows is optional: you build it for your state and put it on the SD
+  card. See [how](docs/GPS.md#street-map-optional).
+- Without a GPS, nothing changes.
+
+Setup, tested receiver and data credits: [`docs/GPS.md`](docs/GPS.md).
+
 ## Vehicles it works on
 
 All profiles ship in one image; the firmware **auto-selects by VIN** on connect. An unrecognized
@@ -124,9 +166,18 @@ There are **three tiers**, and the difference between the first two is worth bei
 
 | Tier | What the dash does | What you see |
 | :--- | :--- | :--- |
-| ✅🟢🟡 **Profiled** | Reads manufacturer-specific (Mode 22 / UDS) parameters | 3–8 pages of enhanced stats — trans temp, DPF, EGT, regen… |
+| ✅🟢🟡🟠 **Profiled** | Reads manufacturer-specific (Mode 22 / UDS) parameters | 3–8 pages of enhanced stats — trans temp, DPF, EGT, regen… |
 | 🔵 **Recognized** | Names the vehicle, and picks a **Standard+** layout from the engine in its VIN | **3–4 pages** of legislated SAE J1979 parameters |
 | ⚪ **Unknown** | Nothing vehicle-specific | 2 Generic pages, no caption |
+
+**How far each profile has been proven:**
+
+| Status | Meaning |
+| :---: | :--- |
+| ✅ **Validated** | Run on a real vehicle and checked. The Silverado shares the Sierra's profile and has not been tested separately |
+| 🟢 **In use** | Runs on a real vehicle, with some alarms still off |
+| 🟡 **Skeleton** | Mapped, but not proven on the vehicle yet |
+| 🟠 **Preliminary** | Built only from recordings other people published. We have never run it on one. The Nissan reads mostly standard data, plus oil temperature |
 
 **Recognized is not the same as profiled.** A recognized vehicle has never been scanned, so it gets
 **Standard+** — every parameter that SAE J1979 legislates (oil temp, EGT, fuel rate, torque,
@@ -157,6 +208,7 @@ volts, since no thresholds have been sourced for any of these vehicles.
 | GMC | Sierra 1500 · 2500 · 3500 | *(engine not identified)* | 2016–18 · 2014–15 (K2XX) · 2011–13 (GMT900) | **3** — Standard+ Gas | 🔵 Recognized — the tonnage alphabet changes between all three eras |
 | GMC | Sierra HD | 6.6L Duramax · 6.6L V8 | 2020–24 | **4** / **3** — Standard+ Diesel or Gas | 🔵 Recognized — 2500/3500 not distinguished |
 | Jeep | Wagoneer (WS) | 5.7L Hemi eTorque | 2022–23 | **4** — TEMPERATURES · DRIVE · POWER · MISCELLANEOUS | 🟡 Skeleton — [details](docs/VEHICLES.md#jeep) |
+| Nissan | Frontier | 3.8L V6 | 2022–26 | **5** — ENGINE · THERMAL · POWER · TRIP · MISCELLANEOUS | 🟠 Preliminary — built from published recordings of real trucks, **never run on one by us**; no transmission temperature — [details](docs/NISSAN-STATUS.md) |
 | Ram | 1500 · 2500 · 3500 | 5.7L · 6.4L · 6.2L HEMI · 6.7L Cummins · 3.6L V6 · 3.0L EcoDiesel | 2013–24 | **4** / **3** — Standard+ Diesel or Gas | 🔵 Recognized — never scanned |
 | Ram (Dodge) | 1500 · 2500 · 3500 | *(engine not identified)* | 2006–11 | **3** — Standard+ Gas | 🔵 Recognized — pre-2013 is the Dodge era (`1D7`/`3D7`); 3500 identified 2006–07 only, MY2012 is a vPIC data gap |
 | *(any other)* | — | — | — | **2** — ENGINE · AIR | ⚪ **Generic** — standard OBD-II only |
@@ -177,17 +229,23 @@ detail and how VIN selection works:** [`docs/VEHICLES.md`](docs/VEHICLES.md).
 | Part | Detail |
 | :--- | :--- |
 | Display / MCU | [Elecrow CrowPanel Advance 3.5"](https://www.elecrow.com/crowpanel-advance-3-5-hmi-esp32-ai-display-480x320-artificial-intelligent-ips-touch-screen.html) (ESP32-S3-WROOM-1-N16R8), 480×320 IPS |
-| Input | [Arduino Modulino Knob](https://store-usa.arduino.cc/products/modulino-knob) rotary encoder (I²C) |
-| Encoder cable | [SparkFun Qwiic-to-Grove cable](https://www.sparkfun.com/qwiic-cable-grove-adapter-100mm.html) (the board is Grove, the encoder is Qwiic) |
+| Input *(optional)* | [Arduino Modulino Knob](https://store-usa.arduino.cc/products/modulino-knob) rotary encoder (I²C) |
+| Knob cable *(with the knob)* | [SparkFun Qwiic-to-Grove cable](https://www.sparkfun.com/qwiic-cable-grove-adapter-100mm.html) (the board is Grove, the encoder is Qwiic) |
 | Storage | A microSD card (FAT32) for logging — the slot is on-board |
 | OBD adapter | A **BLE** ELM327 — see [Adapters](docs/ADAPTERS.md) |
+| GPS *(optional)* | Seeed Studio [Grove GPS (Air530Z)](https://wiki.seeedstudio.com/Grove-GPS-Air530/) and a standard Grove cable — see [GPS](docs/GPS.md) |
 | Power | Vehicle USB (switched 5 V) → board USB-C |
 
-**Assembly is one cable.** The panel has a **Grove** I²C plug and the knob has a **Qwiic** plug,
+**Assembly is one cable, or none.** Without a knob you use the touchscreen, and only power is
+needed. With one, the panel has a **Grove** I²C plug and the knob has a **Qwiic** plug,
 so the SparkFun adapter cable bridges them. Everything else is on-board or plug-in. Full guide:
 [`docs/WIRING.md`](docs/WIRING.md).
 
 ![Wiring: one I²C cable, panel to knob](docs/images/wiring.png)
+
+The optional GPS adds a second cable:
+
+![Wiring with the optional GPS: knob on the I²C-OUT port, GPS on the UART port](docs/images/wiring_gps.png)
 
 **Case** — three printed parts plus **8× M3 heat-set inserts** (4 mm long, 5 mm OD) and
 **4× M3×10 + 4× M3×6 screws**. STLs, print settings and photos:
@@ -199,15 +257,14 @@ so the SparkFun adapter cable bridges them. Everything else is on-board or plug-
 BOM and dimensions: [`hardware/`](hardware/). **Why this board and this input method**, and what
 was tried first: [`docs/HARDWARE.md`](docs/HARDWARE.md).
 
-This is the only supported board. An earlier Elecrow WROVER-B was retired — see
-[`docs/HARDWARE.md`](docs/HARDWARE.md) for what it was and why the CrowPanel replaced it.
+This is the only supported board.
 
 ## Install it
 
 **Prerequisites:** PlatformIO Core, Python 3.12, and git. **Flashing the firmware** is verified
 on macOS and Linux; Windows is untested. **The scanner** (`tools/obd_scan`) runs on all three —
 its full test suite is a required CI job on `windows-latest`. The first install is over USB;
-everything after that is done from your phone and the knob.
+everything after that is done from your phone and the gauge.
 
 **1. Flash the firmware (once, over USB).** Connect the CrowPanel with a **data** USB-C cable
 and, from a clone of this repo:
@@ -222,7 +279,7 @@ it with `--upload-port`.
 **2. Power it in the vehicle.** Plug into a switched USB port. The dash boots to a connecting
 screen.
 
-**3. Provision WiFi and location (from your phone).** Long-press the knob → **WiFi setup**. The
+**3. Provision WiFi and location (from your phone).** Long-press the knob (or press and hold the screen) → **WiFi setup**. The
 dash raises a per-device network **`OBD-XXXX`** with a random password shown on screen; join it
 and a setup page opens at `http://192.168.4.1`. Add your WiFi (needed for updates) and your
 location (enables automatic day/night). Tap **Done** and the dash reboots.
@@ -290,6 +347,10 @@ Releases publish **one image, `crowpanel_obd.bin`** — not one per vehicle, sin
 ship together and are selected at runtime by VIN. Signing, anti-rollback, hosting updates for
 a fork, and **cutting and verifying a release (maintainers)**:
 [`docs/OTA.md`](docs/OTA.md#cutting-a-release).
+
+**No WiFi where you park?** Download the release's `.gfw` file to your phone and use **Update from
+file**: the gauge makes its own network to receive it. See
+[`docs/OTA.md`](docs/OTA.md#update-from-a-file).
 
 ## Port your vehicle
 
@@ -407,14 +468,15 @@ Repository layout and the contribution workflow are in
 | [`docs/ADAPTERS.md`](docs/ADAPTERS.md) | Adapter compatibility, GATT profiles, reporting a working adapter |
 | [`docs/OTA.md`](docs/OTA.md) | Update mechanics, signing, release pipeline, hosting a fork |
 | [`docs/HARDWARE.md`](docs/HARDWARE.md) | Why this board and this input, and what was tried first |
-| [`docs/WIRING.md`](docs/WIRING.md) | The one I²C cable, and what is on-board |
+| [`docs/WIRING.md`](docs/WIRING.md) | The one I²C cable, the optional GPS, and what is on-board |
+| [`docs/GPS.md`](docs/GPS.md) | The optional GPS: clock, Cameras page, what it stores, tested receiver |
 | [`docs/CUSTOMIZING-VIEWS.md`](docs/CUSTOMIZING-VIEWS.md) | Rearranging the tiles and pages |
 | [`docs/PORTING-LESSONS.md`](docs/PORTING-LESSONS.md) | The method for mapping a new vehicle, and the traps |
 | [`docs/SIERRA-GATE-RUNBOOK.md`](docs/SIERRA-GATE-RUNBOOK.md) | A worked example of the discovery method |
 | [`tools/obd_scan/README.md`](tools/obd_scan/README.md) | **Running the scanner** — BLE/WiFi, `auto`, every stage and flag |
 | [obd-discover](https://github.com/radiohound/obd-discover) | The same job from an Android phone, no laptop — separate project, MIT, exports into `obd_scan`'s formats |
 | [`docs/obd-scan-design.md`](docs/obd-scan-design.md) | The scanner's design |
-| [`docs/AUDI-STATUS.md`](docs/AUDI-STATUS.md) · [`docs/BMW-STATUS.md`](docs/BMW-STATUS.md) · [`docs/FORD-STATUS.md`](docs/FORD-STATUS.md) · [`docs/JEEP-STATUS.md`](docs/JEEP-STATUS.md) | Per-vehicle port status |
+| [`docs/AUDI-STATUS.md`](docs/AUDI-STATUS.md) · [`docs/BMW-STATUS.md`](docs/BMW-STATUS.md) · [`docs/FORD-STATUS.md`](docs/FORD-STATUS.md) · [`docs/JEEP-STATUS.md`](docs/JEEP-STATUS.md) · [`docs/NISSAN-STATUS.md`](docs/NISSAN-STATUS.md) | Per-vehicle port status |
 | [`ROADMAP.md`](ROADMAP.md) | Where the project is going, and where help is most useful |
 
 ## Contributing

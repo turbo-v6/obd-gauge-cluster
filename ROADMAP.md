@@ -17,6 +17,8 @@ only age badly. Vehicle support moves when a car is available to scan.
   See [`docs/BMW-STATUS.md`](docs/BMW-STATUS.md).
 - **Per-task stack headroom on the VERSION card** — the OTA/TLS path's
   remaining stack is now a measured number rather than an estimate.
+- **Optional GPS** — clock, time zone, known license plate cameras, and a street
+  map you build for your own state. See [`docs/GPS.md`](docs/GPS.md).
 
 ### Now
 - **Major US pickups are now identified by VIN** — Ford F-150/F-250/F-350,
@@ -36,12 +38,13 @@ only age badly. Vehicle support moves when a car is available to scan.
   to justify one.
 
 ### Not planned
-- **GPS / location logging.** Deliberate, not an oversight. A GPS would mean
-  the device recording where its owner drives, and nothing here needs that:
-  the clock is set from NTP during an update check, and the location behind
-  local time and sunrise/sunset is a lat/long you provision once in the
-  settings menu. The device never senses where it is — it only knows what
-  you told it.
+- **Location history.** The optional GPS added in 2026-12 sets the clock, the time zone and
+  the sunrise/sunset location. It is not a tracker: the device stores **one** location, replaced
+  when you have moved about 25 miles, never a trail. Positions are not written to the SD log or
+  the serial console, and none is ever sent anywhere. The camera list is downloaded whole, so
+  the request does not reveal a location. Earlier versions of this page said a GPS
+  was not planned at all, for that reason. The limits above are what changed our mind, and they
+  are meant to stay.
 
 ## How to help
 

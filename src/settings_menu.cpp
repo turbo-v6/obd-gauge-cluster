@@ -104,11 +104,31 @@ void menuSetCaps(bool hasRtc, bool hasSdLog, bool hasOta) {
   g_hasRtc = hasRtc; g_hasSd = hasSdLog; g_hasOta = hasOta;
 }
 
+static volatile bool g_hasGps = false;   // set by core 1, read by the core-0 input task
+void menuSetGps(bool seen) { g_hasGps = seen; }
+
+static bool g_knobAndTouch = false;      // set once, at start-up
+void menuSetTouch(bool knobAndTouch) { g_knobAndTouch = knobAndTouch; }
+
 bool menuItemVisible(MenuItem it) {
+  if (it == MenuItem::TouchPages) return g_knobAndTouch;
   if (it == MenuItem::SetTime) return g_hasRtc;
   if (it == MenuItem::Logging) return g_hasSd;
-  if (it == MenuItem::WifiSetup || it == MenuItem::CheckUpdate) return g_hasOta;
+  if (it == MenuItem::Location || it == MenuItem::Cameras || it == MenuItem::CameraRange) return g_hasGps;
+  if (it == MenuItem::UpdateCameras) return g_hasGps && g_hasOta;
+  if (it == MenuItem::WifiSetup || it == MenuItem::CheckUpdate || it == MenuItem::UpdateFile) return g_hasOta;
   return true;
+}
+
+int menuVisibleCount() {
+  int n = 0;
+  for (int i = 0; i < N; i++) n += menuItemVisible((MenuItem)i);
+  return n;
+}
+MenuItem menuVisibleAt(int i) {
+  for (int k = 0; k < N && i >= 0; k++)
+    if (menuItemVisible((MenuItem)k) && i-- == 0) return (MenuItem)k;
+  return MenuItem::COUNT;
 }
 
 void menuReset(MenuState& m) { m.sel = 0; m.armed = MenuItem::COUNT; m.confirmYes = false; }
@@ -145,12 +165,19 @@ MenuAction menuActivate(MenuState& m) {
     case MenuItem::NightMode:  m.armed = MenuItem::COUNT; return MenuAction::ToggleNight;
     case MenuItem::Brightness: m.armed = MenuItem::COUNT; return MenuAction::CycleBrightness;
     case MenuItem::Units:      m.armed = MenuItem::COUNT; return MenuAction::ToggleUnits;
+    case MenuItem::TouchPages: m.armed = MenuItem::COUNT; return MenuAction::ToggleTouchPages;
     case MenuItem::FuelTank:   m.armed = MenuItem::COUNT; return MenuAction::OpenTankPick;
     case MenuItem::SetTime:    m.armed = MenuItem::COUNT; return MenuAction::OpenTimeSet;
+    case MenuItem::Cameras:    m.armed = MenuItem::COUNT; return MenuAction::OpenCameras;
+    case MenuItem::CameraRange:m.armed = MenuItem::COUNT; return MenuAction::CycleCameraRange;
+    case MenuItem::UpdateCameras: m.armed = MenuItem::COUNT; return MenuAction::UpdateCameras;
+    case MenuItem::GpsStatus:  m.armed = MenuItem::COUNT; return MenuAction::OpenGpsStatus;
+    case MenuItem::Location:   m.armed = MenuItem::COUNT; return MenuAction::ToggleLocation;
     case MenuItem::Logging:    m.armed = MenuItem::COUNT; return MenuAction::ToggleLogging;
     case MenuItem::PickVehicle:m.armed = MenuItem::COUNT; return MenuAction::OpenVehiclePick;
     case MenuItem::WifiSetup:  m.armed = MenuItem::COUNT; return MenuAction::OpenWifiSetup;
     case MenuItem::CheckUpdate:m.armed = MenuItem::COUNT; return MenuAction::CheckUpdate;
+    case MenuItem::UpdateFile: m.armed = MenuItem::COUNT; return MenuAction::UpdateFile;
     case MenuItem::Version:    m.armed = MenuItem::COUNT; return MenuAction::ShowVersion;
     case MenuItem::Close:      m.armed = MenuItem::COUNT; return MenuAction::CloseMenu;
     case MenuItem::ResetTrip:

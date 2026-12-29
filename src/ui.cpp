@@ -1,6 +1,8 @@
 #include <lvgl.h>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include "ui.h"
 #include "board_caps.h"
 #include "readouts.h"   // READOUTS[] is the source of truth for name/unit/decimals/thr/fullScale
@@ -11,6 +13,14 @@
 #include "alarm_holdoff.h"  // 4-second persistence gate for alarms
 #include "alarm_ack.h"      // press-to-dismiss state for the alarm overlay
 #include "sd_log.h"         // logStatus() for the menu Logging row
+#include "touch_layout.h"   // rows per screen
+#include "settings_ui.h"    // the settings screens
+#include "gps/gps_ui.h"     // Cameras and GPS status pages
+#include "gps/gps_policy.h" // camRangeLabel for the menu row
+
+static bool g_knob = true;                  // draw where the knob is
+static const GpsView  g_noGps{};            // before setGps(): "no GPS"
+static const GpsView* g_gps = &g_noGps;
 
 // File-scope hold-off instance (one shared instance so greens always reset timers).
 static AlarmHoldoff alarmHold;
@@ -19,6 +29,7 @@ static AlarmHoldoff alarmHold;
 static bool g_anyAlarm = false;
 // Press-to-dismiss + startup-grace state (see ui::ackAlarm / suppressAlarms).
 static AlarmAck      g_alarmAck;
+static volatile bool g_statusShown    = false;   // status card visible (read on core 0 via statusShown())
 static volatile bool g_alarmShown     = false;   // overlay actually visible this frame (read on core 0 via alarmShown())
 static bool          g_suppressAlarms = false;   // true during the 10s startup grace (core-1 only)
 
@@ -30,10 +41,9 @@ static lv_color_t zoneColor(Zone z, Theme t) {
                default:          return lv_color_hex(0xFF3030); }
 }
 
-// Note: navigation is driven by the app's own tap/swipe detection (see main.cpp,
-// using display::touch()), NOT by LVGL's gesture/click events — those proved
-// unreliable on this resistive panel (missed swipes, wrong-cell clicks). The UI
-// here is purely a passive renderer of GaugeSet + NavState.
+// Note: navigation is driven by the app's own knob and touch handling
+// (encoder_input.cpp), NOT by LVGL's events. The UI here is purely a passive
+// renderer of GaugeSet + NavState.
 
 // --- Status overlay: a full-screen label on lv_layer_top() shown while the OBD
 // link is not yet up ("Connecting to OBD..." / "Scanning... see console").
@@ -55,72 +65,6 @@ static void buildStatus() {
   lv_obj_set_style_text_align(statusLabel, LV_TEXT_ALIGN_CENTER, 0);
   lv_obj_set_style_pad_top(statusLabel, 95, 0);                          // was 130
   lv_obj_add_flag(statusLabel, LV_OBJ_FLAG_HIDDEN);      // hidden until OBD not linked
-}
-
-// --- Settings menu overlay: one opaque multi-line label on lv_layer_top(),
-// rebuilt each frame from MenuState + Settings (text-mode menu). ---
-static lv_obj_t* menuLabel = nullptr;
-
-static void buildMenu() {
-  menuLabel = lv_label_create(lv_layer_top());
-  lv_obj_set_style_bg_opa(menuLabel, LV_OPA_COVER, 0);
-  lv_obj_set_style_bg_color(menuLabel, lv_color_black(), 0);
-  lv_obj_set_size(menuLabel, 480, 320);
-  lv_obj_set_style_text_font(menuLabel, &lv_font_montserrat_18, 0);  // 18 (was 20): fit 12 rows on 320px
-  lv_obj_set_style_text_align(menuLabel, LV_TEXT_ALIGN_LEFT, 0);
-  lv_obj_set_style_pad_left(menuLabel, 24, 0);
-  // showMenu() renders a fixed-height WINDOW of rows (see there), so this pad
-  // no longer has to shrink every time a menu row is added.
-  lv_obj_set_style_pad_top(menuLabel, 14, 0);
-  lv_obj_add_flag(menuLabel, LV_OBJ_FLAG_HIDDEN);
-}
-
-// --- Date/time editor overlay (opaque, on lv_layer_top(); mirrors the menu). ---
-static lv_obj_t* timeSetLabel = nullptr;
-
-static void buildTimeSet() {
-  timeSetLabel = lv_label_create(lv_layer_top());
-  lv_obj_set_style_bg_opa(timeSetLabel, LV_OPA_COVER, 0);
-  lv_obj_set_style_bg_color(timeSetLabel, lv_color_black(), 0);
-  lv_obj_set_size(timeSetLabel, 480, 320);
-  lv_obj_set_style_text_font(timeSetLabel, &lv_font_montserrat_20, 0);
-  lv_obj_set_style_text_align(timeSetLabel, LV_TEXT_ALIGN_LEFT, 0);
-  lv_obj_set_style_pad_left(timeSetLabel, 24, 0);
-  lv_obj_set_style_pad_top(timeSetLabel, 24, 0);
-  lv_obj_add_flag(timeSetLabel, LV_OBJ_FLAG_HIDDEN);
-}
-
-// --- Vehicle-picker overlay (opaque, on lv_layer_top(); mirrors the time-set
-// editor). Lists every registered profile; the caller marks the cursor row. ---
-static lv_obj_t* vehPickLabel = nullptr;
-
-static void buildVehPick() {
-  vehPickLabel = lv_label_create(lv_layer_top());
-  lv_obj_set_style_bg_opa(vehPickLabel, LV_OPA_COVER, 0);
-  lv_obj_set_style_bg_color(vehPickLabel, lv_color_black(), 0);
-  lv_obj_set_size(vehPickLabel, 480, 320);
-  lv_obj_set_style_text_font(vehPickLabel, &lv_font_montserrat_20, 0);
-  lv_obj_set_style_text_align(vehPickLabel, LV_TEXT_ALIGN_LEFT, 0);
-  lv_obj_set_style_pad_left(vehPickLabel, 24, 0);
-  lv_obj_set_style_pad_top(vehPickLabel, 24, 0);
-  lv_obj_add_flag(vehPickLabel, LV_OBJ_FLAG_HIDDEN);
-}
-
-// --- Fuel-tank picker overlay. Same shape as the vehicle picker, but the list
-// is longer than the screen (12 presets + Custom + Unset), so it renders a
-// scrolling WINDOW that keeps the cursor in view rather than clipping. ---
-static lv_obj_t* tankPickLabel = nullptr;
-
-static void buildTankPick() {
-  tankPickLabel = lv_label_create(lv_layer_top());
-  lv_obj_set_style_bg_opa(tankPickLabel, LV_OPA_COVER, 0);
-  lv_obj_set_style_bg_color(tankPickLabel, lv_color_black(), 0);
-  lv_obj_set_size(tankPickLabel, 480, 320);
-  lv_obj_set_style_text_font(tankPickLabel, &lv_font_montserrat_20, 0);
-  lv_obj_set_style_text_align(tankPickLabel, LV_TEXT_ALIGN_LEFT, 0);
-  lv_obj_set_style_pad_left(tankPickLabel, 24, 0);
-  lv_obj_set_style_pad_top(tankPickLabel, 24, 0);
-  lv_obj_add_flag(tankPickLabel, LV_OBJ_FLAG_HIDDEN);
 }
 
 // --- Boot splash: full-screen identity card on lv_layer_top(), shown for a few
@@ -457,19 +401,6 @@ static void updateSdLabel(lv_obj_t* lbl, Theme theme) {
 #endif
 }
 
-// Name of the bonded adapter for the "Forget adapter?" confirm row. There is
-// NO fallback chain here — adapter identity is not reachable from ui.cpp at
-// all, so this always returns the plain literal "adapter". Investigated
-// 2026-08-11: the obvious source is g_obd.connStatus().addr (and even that is
-// only a MAC — there is no cached adapter *name* anywhere in the firmware),
-// but g_obd is `static` inside main.cpp, i.e. it has internal linkage and is
-// not visible from this translation unit at all. MenuState/Settings (what
-// showMenu() is actually given) carry no adapter identity either. Reaching
-// it would mean adding a new cross-file accessor purely to grow this string,
-// which is a separate change from the confirm dialog itself -- so naming the
-// adapter is deferred until that plumbing is deliberately added.
-static const char* obdAdapterLabel() { return "adapter"; }
-
 namespace ui {
 
 // anyAlarm: returns true if any stat has a hold-off-confirmed alarm this frame.
@@ -491,17 +422,27 @@ void ackAlarm() { g_alarmAck.ack(); }
 // True if the alarm overlay is on screen right now (so a press dismisses it
 // instead of navigating).
 bool alarmShown() { return g_alarmShown; }
+bool statusShown() { return g_statusShown; }
+
+// The text of every settings row.
+struct MenuRow { MenuItem it; const char* name; const char* val; };
+constexpr int MENU_ROWS = (int)MenuItem::COUNT;
+struct MenuText {
+  char nightVal[12], brightVal[12], unitsVal[16], tankVal[16], camVal[14];
+  MenuRow rows[MENU_ROWS];
+};
+struct SettingsWork { SettingsScreen screen; MenuText menu; };
+static SettingsWork* g_work = nullptr;   // in PSRAM, taken in begin()
 
 // Build all static screen objects on first boot; load quad as the starting screen.
 void begin(const Settings& s) {
   buildQuad();
   buildFocus();
+  gpsui::build();          // screens, so alarms cover them
   buildAlarm();            // alarm banner on lv_layer_top() — created once, hidden by default
   buildStatus();           // status overlay on lv_layer_top() — hidden by default
-  buildMenu();             // settings menu overlay on lv_layer_top() — hidden by default
-  buildTimeSet();          // date/time editor overlay on lv_layer_top() — hidden by default
-  buildVehPick();          // vehicle-picker overlay on lv_layer_top() — hidden by default
-  buildTankPick();         // fuel-tank capacity picker overlay — hidden by default
+  settingsui::build();     // settings screens on lv_layer_top() — hidden by default
+  g_work = static_cast<SettingsWork*>(settingsui::work(sizeof(SettingsWork)));
   buildSplash(s);          // boot splash on lv_layer_top() — shown by main() at power-up
   lv_scr_load(quadScreen);
 }
@@ -518,58 +459,46 @@ void showStatus(const char* msg, Theme t) {
         msg ? lv_color_hex(0x666666) : lv_color_hex(0x2196F3), 0);
   if (!msg) {
     lv_obj_add_flag(statusLabel, LV_OBJ_FLAG_HIDDEN);
+    g_statusShown = false;
     return;
   }
   lv_obj_set_style_text_color(statusLabel,
     t == Theme::Night ? lv_color_hex(0xFF7A00) : lv_color_white(), 0);
   lv_label_set_text(statusLabel, msg);
   lv_obj_clear_flag(statusLabel, LV_OBJ_FLAG_HIDDEN);
+  g_statusShown = true;
+  // The alarm is drawn above everything, so take it down: it is from before the link
+  // dropped, and render() is not running to clear it.
+  if (g_alarmShown) {
+    g_alarmShown = false;
+    lv_obj_add_flag(alarmOverlay, LV_OBJ_FLAG_HIDDEN);
+  }
 }
 
-void showMenu(const MenuState& m, const Settings& s, Theme t, const DateTime& now) {
-  lv_color_t fg = (t == Theme::Day) ? lv_color_white() : lv_color_hex(0xFF7A00);
-  lv_obj_set_style_text_color(menuLabel, fg, 0);
+void setGps(const GpsView* v) { g_gps = v ? v : &g_noGps; }
 
-  auto cur = [&](MenuItem it) { return m.sel == (uint8_t)it ? ">" : " "; };
-  char nightVal[12];  snprintf(nightVal,  sizeof nightVal,  "[ %s ]", nightModeLabel(s));
-  char brightVal[12]; snprintf(brightVal, sizeof brightVal, "[ %u%% ]", (unsigned)s.brightnessPct);
-  char unitsVal[16];  snprintf(unitsVal,  sizeof unitsVal,  "[ %s ]", s.metric ? "metric" : "imperial");
-  // Destructive rows open an inline Yes/No dialog. Naming the adapter matters:
-  // confirming "Forget adapter?" tells you nothing about WHICH adapter you are
-  // about to drop.
-  char resetTxtBuf[40], forgetTxtBuf[48];
-  const char* resetTxt = "Reset trip";
-  if (m.armed == MenuItem::ResetTrip) {
-    snprintf(resetTxtBuf, sizeof resetTxtBuf, "Reset trip?   < %s >",
-             m.confirmYes ? "Yes" : "No");
-    resetTxt = resetTxtBuf;
-  }
-  const char* forgetTxt = "Forget adapter";
-  if (m.armed == MenuItem::ForgetAdapter) {
-    // obdAdapterLabel() only ever returns the 7-char literal "adapter" today
-    // (see its doc comment — there is no name/MAC plumbing to this file yet),
-    // so %.16s is not doing anything for the current caller. It stays as a
-    // defensive bound on forgetTxtBuf (48 B) for whenever that plumbing is
-    // added and `who` becomes a real MAC ("aa:bb:cc:dd:ee:ff", 17 chars) or an
-    // adapter name of unknown length — cheap insurance now, not dead code.
-    const char* who = obdAdapterLabel();
-    snprintf(forgetTxtBuf, sizeof forgetTxtBuf, "Forget %.16s?  < %s >",
-             who, m.confirmYes ? "Yes" : "No");
-    forgetTxt = forgetTxtBuf;
-  }
+void hideStatusUnlinked() {
+  if (btLabel) lv_obj_set_style_text_color(btLabel, lv_color_hex(0x666666), 0);
+  lv_obj_add_flag(statusLabel, LV_OBJ_FLAG_HIDDEN);
+  g_statusShown = false;
+}
+
+static void menuText(MenuText& x, const Settings& s) {
+  auto& nightVal = x.nightVal; auto& brightVal = x.brightVal; auto& unitsVal = x.unitsVal;
+  auto& tankVal = x.tankVal; auto& camVal = x.camVal;
+  snprintf(nightVal,  sizeof nightVal,  "[ %s ]", nightModeLabel(s));
+  snprintf(brightVal, sizeof brightVal, "[ %u%% ]", (unsigned)s.brightnessPct);
+  snprintf(unitsVal,  sizeof unitsVal,  "[ %s ]", s.metric ? "metric" : "imperial");
   // Fuel tank shows the EFFECTIVE capacity — user override if set for this
   // vehicle, else the profile's factory figure. The row doubles as a readout of
   // what DIESEL FILL is actually using, which is how a mis-set value becomes
   // visible instead of silently scaling every gallons figure.
-  char tankVal[16];
   {
     float gal = effectiveTankGal(tankOverrideFor(s, profileKeyFor(&VEHICLE)),
                                  VEHICLE.dieselTankGal);
     if (gal > 0.0f) snprintf(tankVal, sizeof tankVal, "[ %.1f gal ]", gal);
     else            snprintf(tankVal, sizeof tankVal, "[ SET UP ]");
   }
-  char clk[24];
-  if (now.y >= 2000) formatDateTime(now, clk, sizeof clk); else snprintf(clk, sizeof clk, "--:--");
   // Show the user's intent (ON/OFF) — the runtime status only overrides for a
   // missing card or a write error. (logStatus() is Off whenever not actively
   // writing, e.g. disconnected, so it can't drive the ON/OFF label.)
@@ -580,149 +509,144 @@ void showMenu(const MenuState& m, const Settings& s, Theme t, const DateTime& no
     default:                logTxt = s.logging ? "[ ON ]" : "[ OFF ]"; break;
   }
 
-  // One table instead of a fixed 13-row format string. The menu had outgrown
-  // the panel: every added row ate another 22 px of a 320 px screen, and the
-  // Fuel tank row left no headroom at all -- the next row would have pushed
-  // Close off the bottom, invisibly. Rendering a WINDOW of rows around the
-  // cursor decouples the row count from the screen height for good.
-  //
-  // The knob already scrolled past the bottom (menuMove wraps and skips hidden
-  // rows); only the drawing was stuck showing everything at once.
-  struct MRow { MenuItem it; const char* name; const char* val; };
-  const MRow rows[] = {
+  snprintf(camVal, sizeof camVal, "[ %s ]", camRangeLabel(s.camRange, s.metric));
+  const MenuRow rows[] = {
     { MenuItem::NightMode,     "Night mode",    nightVal  },
     { MenuItem::Brightness,    "Brightness",    brightVal },
     { MenuItem::Units,         "Units",         unitsVal  },
+    { MenuItem::TouchPages,    "Touch",         s.touchPages ? "[ all pages ]" : "[ settings only ]" },
     { MenuItem::FuelTank,      "Fuel tank",     tankVal   },
     { MenuItem::SetTime,       "Set date/time", nullptr   },
     { MenuItem::Logging,       "Logging",       logTxt    },
-    { MenuItem::ResetTrip,     resetTxt,        nullptr   },   // whole-row text (may be a dialog)
-    { MenuItem::ForgetAdapter, forgetTxt,       nullptr   },   // ditto
+    { MenuItem::ResetTrip,     "Reset trip",    nullptr   },
+    { MenuItem::ForgetAdapter, "Forget adapter", nullptr  },
     { MenuItem::PickVehicle,   "Pick vehicle",  nullptr   },
     { MenuItem::WifiSetup,     "WiFi setup",    nullptr   },
     { MenuItem::CheckUpdate,   "Check update / time sync", nullptr },
+    { MenuItem::UpdateFile,    "Update from file", nullptr },
     { MenuItem::Version,       "Version",       nullptr   },
+    { MenuItem::Cameras,       "Cameras",       nullptr   },
+    { MenuItem::CameraRange,   "Camera range",  camVal    },
+    { MenuItem::UpdateCameras, "Update cameras", g_gps->camAge },
+    { MenuItem::GpsStatus,     "GPS status",    g_gps->silent ? "[ NO GPS ]" : g_gps->fix.valid ? "[ FIX ]" : "[ NO FIX ]" },
+    { MenuItem::Location,      "Location",      s.geoAuto ? "[ GPS ]" : "[ MANUAL ]" },
     { MenuItem::Close,         "Close",         nullptr   },
   };
-  constexpr int MENU_ROWS = (int)(sizeof(rows) / sizeof(rows[0]));
   // Adding a MenuItem without a row here would silently drop it from the menu.
-  static_assert(MENU_ROWS == (int)MenuItem::COUNT,
-                "every MenuItem needs exactly one row in showMenu()");
+  static_assert(sizeof(rows) / sizeof(rows[0]) == (size_t)MENU_ROWS,
+                "every MenuItem needs exactly one row here");
+  memcpy(x.rows, rows, sizeof rows);
+}
 
-  // Collapse to the rows this board actually shows (SetTime needs an RTC,
-  // Logging an SD slot, WiFi/Update the OTA stack), and locate the cursor
-  // among them -- the window must be computed over VISIBLE rows, or a hidden
-  // row would leave a blank line and shift everything below it.
-  int visIdx[MENU_ROWS], nVis = 0, cursor = 0;
-  for (int i = 0; i < MENU_ROWS; i++) {
-    if (!menuItemVisible(rows[i].it)) continue;
-    if (m.sel == (uint8_t)rows[i].it) cursor = nVis;
-    visIdx[nVis++] = i;
+void hideSettings() { settingsui::hide(); }
+
+void setKnob(bool fitted) { g_knob = fitted; }
+
+// A zeroed screen, padding included: settingsui::show() compares whole structs.
+static SettingsScreen& blankScreen(Theme th) {
+  SettingsScreen& x = g_work->screen;
+  memset(&x, 0, sizeof x);
+  x.night = th == Theme::Night;
+  x.pickRight = true;
+  return x;
+}
+
+void showSettings(const NavState& n, const Settings& s, Theme th, const char* cameraDate) {
+  if (!g_work) return;
+  SettingsScreen& x = blankScreen(th);
+  auto hint = [&](const char* h) { if (g_knob) snprintf(x.hint, sizeof x.hint, "%s", h); };
+  auto row = [&](const char* name, const char* val, bool marked) {
+    SettingsScreen::Row& r = x.rows[x.n++];
+    snprintf(r.name, sizeof r.name, "%s", name);
+    snprintf(r.val, sizeof r.val, "%s", val ? val : "");
+    r.marked = marked;
+  };
+  auto window = [&](int top, int total) {
+    x.kind = SettingsScreen::List;
+    x.total = (uint8_t)total;
+    x.top = (uint8_t)top;
+  };
+  auto ask = [&](const char* q, const char* no, const char* yes, bool pickRight) {
+    x.kind = SettingsScreen::Question;
+    x.pickRight = !g_knob || pickRight;
+    snprintf(x.text, sizeof x.text, "%s", q);
+    snprintf(x.left, sizeof x.left, "%s", no);
+    snprintf(x.right, sizeof x.right, "%s", yes);
+  };
+  auto buttons = [&]() {
+    snprintf(x.left, sizeof x.left, "Cancel");
+    snprintf(x.right, sizeof x.right, "Save");
+  };
+
+  switch (n.view) {
+    case View::Menu: {
+      if (n.menu.armed != MenuItem::COUNT) {
+        ask(n.menu.armed == MenuItem::ResetTrip ? "Reset trip?" : "Forget adapter?", "No", "Yes", n.menu.confirmYes);
+        hint("turn: choose    press: confirm");
+        break;
+      }
+      const int total = menuVisibleCount();
+      window(n.menuTop, total);
+      char clk[24];
+      if (n.rtcNow.y >= 2000) formatDateTime(n.rtcNow, clk, sizeof clk); else snprintf(clk, sizeof clk, "--:--");
+      snprintf(x.title, sizeof x.title, "SETTINGS    %s", clk);
+      MenuText& t = g_work->menu;
+      menuText(t, s);
+      for (int i = x.top; i < x.top + tl::kRows && i < total; i++) {
+        const MenuItem it = menuVisibleAt(i);
+        for (const MenuRow& r : t.rows) if (r.it == it) row(r.name, r.val, g_knob && (uint8_t)it == n.menu.sel);
+      }
+      break;
+    }
+    case View::TimeSet: {
+      x.kind = SettingsScreen::Clock;
+      snprintf(x.title, sizeof x.title, "SET DATE / TIME");
+      buttons();
+      hint("turn: change    press: next    hold: save");
+      const uint16_t v[5] = {(uint16_t)n.editDt.y, n.editDt.mon, n.editDt.d, n.editDt.h, n.editDt.min};
+      memcpy(x.clock, v, sizeof v);
+      x.field = n.editField;
+      break;
+    }
+    case View::VehiclePick: {
+      const int total = profileCount() + 1;
+      window(n.listTop, total);
+      x.select = true;
+      snprintf(x.title, sizeof x.title, "SELECT VEHICLE");
+      for (int i = x.top; i < x.top + tl::kRows && i < total; i++)
+        row(i ? profileLabelAt(i - 1) : "Auto-detect", i == 0 && s.vehicleAuto ? "in use" : "", i == n.vehSel);
+      break;
+    }
+    case View::TankPick: {
+      snprintf(x.title, sizeof x.title, "FUEL TANK CAPACITY");
+      if (n.tank.editing) {
+        x.kind = SettingsScreen::Number;
+        snprintf(x.text, sizeof x.text, "%.1f gal", n.tank.customGal);
+        buttons();
+        hint("turn: change    press: save    hold: cancel");
+        break;
+      }
+      const int total = tankRowCount();
+      window(n.listTop, total);
+      for (int i = x.top; i < x.top + tl::kRows && i < total; i++) {
+        char g[20];
+        if (i < TANK_PRESET_COUNT) { snprintf(g, sizeof g, "%.1f gal", TANK_PRESETS[i]); row(g, TANK_HINTS[i], i == n.tank.sel); }
+        else if (i == tankRowCustom()) row("Custom size", "", i == n.tank.sel);
+        else row("Not set", "hides the tile", i == n.tank.sel);
+      }
+      break;
+    }
+    case View::AskUpdate: {
+      char q[120];
+      snprintf(q, sizeof q, "Update the camera list?\n\nYours is from %s.\nNeeds WiFi. OBD stops for a few minutes.", cameraDate);
+      ask(q, "Not now", "Update", true);
+      hint("press: update    turn: not now");
+      break;
+    }
+    default: break;                          // the gauges, Cameras and GPS status draw themselves
   }
-
-  // 10 rows + header + up to two "more" markers = 13 lines at montserrat_18
-  // (~22 px) = ~286 px, inside the 320 px panel with the top pad.
-  const int VIS = 10;
-  int top = menuWindowTop(cursor, nVis, VIS);
-  int bot = top + VIS;
-  if (bot > nVis)       bot = nVis;
-
-  char buf[900];
-  int p = snprintf(buf, sizeof buf, "SETTINGS            %s\n", clk);
-  // Count the hidden rows rather than just pointing: "3 more" tells the user
-  // how far the list goes, which a bare arrow does not.
-  if (top > 0)
-    p += snprintf(buf + p, sizeof buf - p, "  ^ %d more\n", top);
-  for (int k = top; k < bot && p < (int)sizeof buf - 80; k++) {
-    const MRow& r = rows[visIdx[k]];
-    if (r.val) p += snprintf(buf + p, sizeof buf - p, "%s %-16s%s\n", cur(r.it), r.name, r.val);
-    else       p += snprintf(buf + p, sizeof buf - p, "%s %s\n",      cur(r.it), r.name);
-  }
-  if (bot < nVis)
-    snprintf(buf + p, sizeof buf - p, "  v %d more", nVis - bot);
-
-  lv_label_set_text(menuLabel, buf);
-  lv_obj_clear_flag(menuLabel, LV_OBJ_FLAG_HIDDEN);
+  settingsui::show(x);
 }
-
-void hideMenu() { lv_obj_add_flag(menuLabel, LV_OBJ_FLAG_HIDDEN); }
-
-void showTimeSet(const DateTime& t, uint8_t f, Theme th) {
-  char fld[5][8];
-  snprintf(fld[0], 8, "%04d", t.y);
-  snprintf(fld[1], 8, "%02u", (unsigned)t.mon);
-  snprintf(fld[2], 8, "%02u", (unsigned)t.d);
-  snprintf(fld[3], 8, "%02u", (unsigned)t.h);
-  snprintf(fld[4], 8, "%02u", (unsigned)t.min);
-  char w[5][12];
-  for (int i = 0; i < 5; i++) snprintf(w[i], 12, (i == f) ? "[%s]" : " %s ", fld[i]);
-
-  char buf[160];
-  snprintf(buf, sizeof buf,
-    "SET DATE / TIME\n\n"
-    "%s-%s-%s   %s:%s\n\n"
-    "rotate=change  click=next  hold=save",
-    w[0], w[1], w[2], w[3], w[4]);
-  lv_label_set_text(timeSetLabel, buf);
-  lv_obj_set_style_text_color(timeSetLabel,
-      (th == Theme::Day) ? lv_color_white() : lv_color_hex(0xFF7A00), 0);
-  lv_obj_clear_flag(timeSetLabel, LV_OBJ_FLAG_HIDDEN);
-}
-
-void hideTimeSet() { lv_obj_add_flag(timeSetLabel, LV_OBJ_FLAG_HIDDEN); }
-
-void showVehiclePick(uint8_t sel, bool autoOn, Theme th) {
-  char buf[512];
-  int p = snprintf(buf, sizeof buf, "SELECT VEHICLE\n\n");
-  p += snprintf(buf + p, sizeof buf - p, "%s Auto-detect%s\n",
-                sel == 0 ? ">" : " ", autoOn ? " *" : "");
-  for (int i = 0; i < profileCount() && p < (int)sizeof buf - 40; i++)
-    p += snprintf(buf + p, sizeof buf - p, "%s %s\n",
-                  (uint8_t)(i + 1) == sel ? ">" : " ", profileLabelAt(i));
-  snprintf(buf + p, sizeof buf - p, "\nrotate=move  click=select+reboot  hold=cancel");
-  lv_label_set_text(vehPickLabel, buf);
-  lv_obj_set_style_text_color(vehPickLabel,
-      (th == Theme::Day) ? lv_color_white() : lv_color_hex(0xFF7A00), 0);
-  lv_obj_clear_flag(vehPickLabel, LV_OBJ_FLAG_HIDDEN);
-}
-
-void hideVehiclePick() { lv_obj_add_flag(vehPickLabel, LV_OBJ_FLAG_HIDDEN); }
-
-void showTankPick(const TankPickState& t, Theme th) {
-  // The list does not fit the screen, so show a window of rows that keeps the
-  // cursor inside it. Centring the cursor (rather than paging) means a turn
-  // always visibly moves something, which is what tells the user the knob is
-  // doing anything at the ends of a long list.
-  const int VIS = 8;
-  const int n   = tankRowCount();
-  const int top = menuWindowTop((int)t.sel, n, VIS);
-
-  char buf[768];
-  int p = snprintf(buf, sizeof buf, "FUEL TANK CAPACITY\n\n");
-  for (int i = top; i < top + VIS && i < n && p < (int)sizeof buf - 64; i++) {
-    const char* mark = ((uint8_t)i == t.sel) ? ">" : " ";
-    if (i < TANK_PRESET_COUNT)
-      p += snprintf(buf + p, sizeof buf - p, "%s %5.1f gal   %s\n",
-                    mark, TANK_PRESETS[i], TANK_HINTS[i]);
-    else if (i == tankRowCustom())
-      // While editing, the value is live and bracketed so it is obvious the
-      // knob is changing THIS and not the row cursor.
-      p += snprintf(buf + p, sizeof buf - p, t.editing ? "%s Custom  < %.1f gal >\n"
-                                                       : "%s Custom  ( %.1f gal )\n",
-                    mark, t.customGal);
-    else
-      p += snprintf(buf + p, sizeof buf - p, "%s Not set   (hide the tile)\n", mark);
-  }
-  snprintf(buf + p, sizeof buf - p,
-           t.editing ? "\nrotate=adjust  click=save  hold=cancel"
-                     : "\nrotate=move  click=select  hold=cancel");
-  lv_label_set_text(tankPickLabel, buf);
-  lv_obj_set_style_text_color(tankPickLabel,
-      (th == Theme::Day) ? lv_color_white() : lv_color_hex(0xFF7A00), 0);
-  lv_obj_clear_flag(tankPickLabel, LV_OBJ_FLAG_HIDDEN);
-}
-
-void hideTankPick() { lv_obj_add_flag(tankPickLabel, LV_OBJ_FLAG_HIDDEN); }
 
 void showSplash(const DateTime& now, bool rtcValid) {
   // Gate on rtcValid, not now.y: NavState seeds rtcNow with a plausible
@@ -736,7 +660,11 @@ void showSplash(const DateTime& now, bool rtcValid) {
 void hideSplash() { lv_obj_add_flag(splashScreen, LV_OBJ_FLAG_HIDDEN); }
 
 void render(const GaugeSet& gs, const NavState& navState, Theme theme, const HistorySet& hist, bool metric) {
-  if (navState.view != View::Focus) {
+  if (navState.view == View::Cameras) {
+    gpsui::renderCameras(*g_gps, theme == Theme::Night, metric);
+  } else if (navState.view == View::GpsStatus) {
+    gpsui::renderStatus(*g_gps, theme == Theme::Night, metric);
+  } else if (navState.view != View::Focus) {
     // --- Quad page ---
     if (lv_scr_act() != quadScreen) lv_scr_load(quadScreen);
     {
@@ -781,7 +709,7 @@ void render(const GaugeSet& gs, const NavState& navState, Theme theme, const His
 #if HAS_KNOB_MENU
       // Highlight cursor: a border marks the encoder-focused cell (Quad view).
       lv_obj_set_style_border_color(cells[i].box, lv_color_hex(0x00E0FF), 0);
-      lv_obj_set_style_border_width(cells[i].box, (id == navState.focus) ? 3 : 0, 0);
+      lv_obj_set_style_border_width(cells[i].box, (g_knob && id == navState.focus) ? 3 : 0, 0);
 #endif
       const ReadoutDef& r = READOUTS[(int)id];  // table is source of truth
       const Gauge& g = gs.g[(int)id];
@@ -937,7 +865,7 @@ void render(const GaugeSet& gs, const NavState& navState, Theme theme, const His
       if (!isDisplayed(i)) continue;         // skip hidden helpers / deactivated
       // Stale (held, dead PID) values are frozen data — treat as Green so they can
       // neither trigger a new alarm nor keep one latched forever.
-      Zone z = (gs.g[i].valid && !gs.g[i].stale)
+      Zone z = (gs.g[i].valid && !gs.g[i].stale && !gs.g[i].preLink)
                  ? zoneForStat(gs, i) : Zone::Green;
       hot[i] = alarmHold.confirmed(i, z, now);
     }
@@ -957,6 +885,8 @@ void render(const GaugeSet& gs, const NavState& navState, Theme theme, const His
 
     if (show) {
       lv_obj_clear_flag(alarmOverlay, LV_OBJ_FLAG_HIDDEN);   // cover the whole screen
+      // Above the settings screens too: a press or a tap dismisses it, so it must be seen.
+      lv_obj_move_foreground(alarmOverlay);
       for (int i = 0; i < STAT_COUNT; i++) {
         if (i < nAlarm) {
           int s = order[i];

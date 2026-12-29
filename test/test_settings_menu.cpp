@@ -11,7 +11,7 @@ int main() {
   // Move wraps both directions and clears any armed confirm.
   menuMove(m, -1);
   check(m.sel == (uint8_t)MenuItem::Close, "wrap up to Close");   // last item
-  check((int)MenuItem::COUNT == 13, "13 menu items");   // +1: Fuel tank
+  check((int)MenuItem::COUNT == 20, "20 menu items");
   menuMove(m, +1);
   check(m.sel == 0, "wrap down to NightMode");
 
@@ -34,8 +34,20 @@ int main() {
   check(menuActivate(m) == MenuAction::OpenWifiSetup, "WifiSetup -> OpenWifiSetup");
   m.sel = (uint8_t)MenuItem::CheckUpdate;
   check(menuActivate(m) == MenuAction::CheckUpdate, "CheckUpdate -> CheckUpdate");
+  m.sel = (uint8_t)MenuItem::UpdateFile;
+  check(menuActivate(m) == MenuAction::UpdateFile, "UpdateFile -> UpdateFile");
   m.sel = (uint8_t)MenuItem::Version;
   check(menuActivate(m) == MenuAction::ShowVersion, "Version -> ShowVersion");
+  m.sel = (uint8_t)MenuItem::GpsStatus;
+  check(menuActivate(m) == MenuAction::OpenGpsStatus, "GpsStatus -> OpenGpsStatus");
+  // Location (GPS or typed in) only makes sense once a GPS has been seen.
+  check(menuItemVisible(MenuItem::GpsStatus) && !menuItemVisible(MenuItem::Location), "no GPS seen -> Location hidden");
+  menuMove(m, +1);
+  check(m.sel == (uint8_t)MenuItem::Close, "hidden Location is skipped");
+  menuSetGps(true);
+  menuMove(m, -1);
+  check(m.sel == (uint8_t)MenuItem::Location && menuActivate(m) == MenuAction::ToggleLocation, "GPS seen -> Location row");
+  menuSetGps(false);
   m.sel = (uint8_t)MenuItem::Close;
   check(menuActivate(m) == MenuAction::CloseMenu, "Close -> CloseMenu");
 
@@ -79,7 +91,7 @@ int main() {
   // ships today, but menuSetCaps() takes the flags, so the path stays covered.
   // PickVehicle has no capability gate, so it stays visible regardless.
   menuSetCaps(true, true, false);
-  check(!menuItemVisible(MenuItem::WifiSetup) && !menuItemVisible(MenuItem::CheckUpdate),
+  check(!menuItemVisible(MenuItem::WifiSetup) && !menuItemVisible(MenuItem::CheckUpdate) && !menuItemVisible(MenuItem::UpdateFile),
         "no ota -> OTA rows hidden");
   check(menuItemVisible(MenuItem::PickVehicle), "PickVehicle always visible (no cap gate)");
   MenuState o; menuReset(o);

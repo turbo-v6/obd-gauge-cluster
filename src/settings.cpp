@@ -72,6 +72,10 @@ void loadSettings(Settings& s) {
   s.geo.lat       = p.getFloat("lat", 200.0f);   // 200 = unset sentinel
   s.geo.lon       = p.getFloat("lon", 0.0f);
   s.geo.tzStd     = p.getChar("tz", 0);
+  s.geo.dst       = p.getUChar("geodst", 1) != 0;
+  s.geoAuto       = p.getUChar("geoauto", 1) != 0;
+  s.camRange      = p.getUChar("camrng", 1);
+  s.touchPages    = p.getUChar("touchpg", 0) != 0;
   String vk = p.getString("vehkey", "");
   strncpy(s.vehicleKey, vk.c_str(), sizeof s.vehicleKey - 1);
   s.vehicleKey[sizeof s.vehicleKey - 1] = '\0';
@@ -101,6 +105,10 @@ void saveSettings(const Settings& s) {
   p.putFloat("lat", s.geo.lat);
   p.putFloat("lon", s.geo.lon);
   p.putChar("tz", (int8_t)s.geo.tzStd);
+  p.putUChar("geodst", s.geo.dst ? 1 : 0);
+  p.putUChar("geoauto", s.geoAuto ? 1 : 0);
+  p.putUChar("camrng", s.camRange);
+  p.putUChar("touchpg", s.touchPages ? 1 : 0);
   p.putString("vehkey", s.vehicleKey);
   p.putUChar("vehauto", s.vehicleAuto ? 1 : 0);
   p.putString("detname", s.detectedName);

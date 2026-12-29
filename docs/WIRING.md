@@ -1,7 +1,9 @@
 # Wiring
 
-Almost everything is on-board or plug-in. The **only wiring you assemble is a single
-I²C cable** from the display panel to the rotary knob.
+Almost everything is on-board or plug-in. The **only wiring you must assemble is a single
+I²C cable** from the display panel to the rotary knob. **The knob is optional:** without it the gauge
+uses its touchscreen, and there is nothing to wire. A GPS is optional too: see
+[Optional: GPS](#optional-gps).
 
 ![Wiring: one I²C cable, panel to knob](images/wiring.png)
 
@@ -24,9 +26,29 @@ It is plug-and-play — no soldering, no resistors. The Modulino's push button a
 both ride the same I²C bus; no extra wires.
 
 > **I²C bus note:** the knob shares the GPIO 15/16 bus with the on-board RTC (0x51) and the
-> capacitive touch controller (0x5D). The Modulino answers at a different address (0x3A),
-> so there is no conflict. This bus is not thread-safe in firmware — all I²C access runs on
+> capacitive touch controller (0x14 on the V1.4 board). The Modulino answers at a different address (0x3A),
+> so there is no conflict.
+> This bus is not thread-safe in firmware — all I²C access runs on
 > the input task.
+
+## Optional: GPS
+
+With a GPS the gauge sets its own clock, time zone and sunrise/sunset times. Without one,
+nothing changes. See [`GPS.md`](GPS.md) for what it does and what it stores.
+
+![Wiring with the optional GPS: knob on the I²C-OUT port, GPS on the UART port](images/wiring_gps.png)
+
+| Printed on the CrowPanel | Grove GPS (Air530Z) |
+| :--- | :--- |
+| `IO18-RX1` | TX |
+| `IO17-TX1` | RX |
+| `3V3` | VCC |
+| `GND` | GND |
+
+A standard Grove cable makes these connections. Use the port with those labels, not the I²C port
+the knob is on. **Tested with one receiver only:** the Seeed Studio
+[Grove GPS (Air530Z)](https://wiki.seeedstudio.com/Grove-GPS-Air530/) with its own antenna, on a
+CrowPanel Advance 3.5" V1.4. Give the antenna a clear view of the sky.
 
 ## Everything else — no wiring
 

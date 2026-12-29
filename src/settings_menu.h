@@ -3,15 +3,17 @@
 
 // Long-press settings menu — flat list, rotate to move, click to act in place.
 enum class MenuItem : uint8_t {
-  NightMode, Brightness, Units, FuelTank, SetTime, Logging, ResetTrip, ForgetAdapter,
-  PickVehicle, WifiSetup, CheckUpdate, Version, Close, COUNT
+  NightMode, Brightness, Units, TouchPages, FuelTank, SetTime, Logging, ResetTrip, ForgetAdapter,
+  PickVehicle, WifiSetup, CheckUpdate, UpdateFile, Version,
+  Cameras, CameraRange, UpdateCameras, GpsStatus, Location, Close, COUNT
 };
 
 // What the main loop should do when a row is activated.
 enum class MenuAction : uint8_t {
   None, ToggleNight, CycleBrightness, ToggleUnits, OpenTimeSet, ToggleLogging,
-  ResetTrip, ForgetAdapter, OpenVehiclePick, OpenWifiSetup, CheckUpdate, ShowVersion,
-  OpenTankPick, CloseMenu
+  ResetTrip, ForgetAdapter, OpenVehiclePick, OpenWifiSetup, CheckUpdate, UpdateFile, ShowVersion,
+  OpenTankPick, OpenGpsStatus, ToggleLocation, CloseMenu,
+  OpenCameras, CycleCameraRange, UpdateCameras, ToggleTouchPages
 };
 
 struct MenuState {
@@ -33,6 +35,10 @@ MenuAction menuActivate(MenuState& m);         // act on the highlighted row / c
 // are skipped by menuMove and never rendered, so they can't be activated.
 void menuSetCaps(bool hasRtc, bool hasSdLog, bool hasOta);
 bool menuItemVisible(MenuItem it);
+int      menuVisibleCount();      // rows this gauge shows
+MenuItem menuVisibleAt(int i);    // the i-th of them; COUNT if there is none
+void menuSetTouch(bool knobAndTouch);   // the Touch row: only where there is a choice
+void menuSetGps(bool seen);   // the camera and Location rows appear once a GPS has been seen
 
 // First row of a scrolling window of `vis` rows over a list of `n`, chosen so
 // `cursor` is inside it. Both the settings menu and the tank picker outgrew the

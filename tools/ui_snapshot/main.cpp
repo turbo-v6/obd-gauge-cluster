@@ -1,9 +1,13 @@
 // Host UI snapshot tool: renders the REAL firmware quad UI (ui.cpp + LVGL)
 // into PPM images — pixel-exact previews of what the 480x320 panel shows.
+#include <cstdlib>
+#include <initializer_list>
 #include <lvgl.h>
 #include <cstdio>
 #include <cstring>
 #include <cmath>
+#include "demo_map.h"
+#include "gps/map_font.h"
 #include "ui.h"
 #include "readouts.h"
 #include "gauge_model.h"
@@ -206,19 +210,36 @@ int main() {
   // Settings menu (long-press overlay). Dash capabilities: RTC + SD log + OTA,
   // so every row is visible — this is the truck's real menu shape.
   menuSetCaps(/*hasRtc=*/true, /*hasSdLog=*/true, /*hasOta=*/true);
-  MenuState menu{};
   Settings  settings{};
-  ui::showMenu(menu, settings, Theme::Day, nav.rtcNow);
-  lv_refr_now(nullptr);
-  dumpPpm("menu_day.ppm");
-  // Second frame with the cursor moved down, so the highlight and the rows
-  // below the fold are both exercised (a top-row-only cursor hid the quad
-  // overflow bug once).
-  menuMove(menu, +4);
-  ui::showMenu(menu, settings, Theme::Day, nav.rtcNow);
-  lv_refr_now(nullptr);
-  dumpPpm("menu_day_row4.ppm");
-  ui::hideMenu();
+  {  // Every settings screen with the knob. The same ones by touch are at the end.
+    NavState n;
+    n.rtcNow = DateTime{2026, 12, 17, 9, 44, 0};
+    n.editDt = n.rtcNow; n.editField = 3; n.vehSel = 2; n.tank.sel = 1;
+    auto shot = [&](const char* name) {
+      for (Theme t : {Theme::Day, Theme::Night}) {
+        char f[48];
+        snprintf(f, sizeof f, "%s_%s.ppm", name, t == Theme::Day ? "day" : "night");
+        ui::showSettings(n, settings, t, "2026-11-20");
+        lv_refr_now(nullptr);
+        dumpPpm(f);
+      }
+    };
+    menuSetTouch(true);
+    n.view = View::Menu;        shot("menu");
+    // The knob in the middle and on the last row.
+    for (int k = 0; k < 7; k++) menuMove(n.menu, +1);
+    n.menuTop = 2; shot("menu_mid");
+    n.menu.sel = (uint8_t)MenuItem::Close; n.menuTop = (uint8_t)(menuVisibleCount() - 6); shot("menu_end");
+    n.menu.armed = MenuItem::ForgetAdapter; shot("knob_confirm");
+    n.menu.armed = MenuItem::COUNT;
+    n.view = View::TimeSet;     shot("knob_clock");
+    n.view = View::VehiclePick; shot("knob_vehicle");
+    n.view = View::TankPick;    shot("knob_tank");
+    n.tank.editing = true;      shot("knob_tank_custom");
+    n.view = View::AskUpdate;   shot("knob_ask");
+    ui::hideSettings();
+    menuSetTouch(false);
+  }
 
   // Forget-adapter confirmation overlay.
   ui::showStatus("Adapter forgotten.\nScanning for a new one...", Theme::Day);
@@ -226,12 +247,138 @@ int main() {
   dumpPpm("forget_adapter.ppm");
   ui::showStatus(nullptr, Theme::Day);
 
+  // Cameras and GPS status pages, with an invented position in New York, and an engine alarm over them.
+  {
+    static GpsView v;
+    v.silent = false;
+    v.fix.valid = true; v.fix.satsUsed = 9; v.fix.speedMph = 34; v.fix.courseDeg = 87; v.fix.courseValid = true;
+    snprintf(v.pos, sizeof v.pos, "40.7100, -74.0100"); snprintf(v.when, sizeof v.when, "Thu 12/17 09:44 EST");
+    v.st.fixType = 3; v.st.hdop = 1.1; v.st.altValid = true; v.st.altitudeM = 12; v.st.antenna = AntennaState::Ok;
+    v.firstFixS = 41; v.lastFixS = 0; v.rate = 6; v.seq = 1;
+    const int gp[] = {44, 0, 41, 0, 27, 38, 0, 17, 33, 46, 22}, bd[] = {39, 28, 0, 35, 19};
+    v.st.gps.inView = v.st.gps.count = 11; v.st.beidou.inView = v.st.beidou.count = 5;
+    for (int i = 0; i < 11; i++) v.st.gps.sats[i].snr = gp[i];
+    for (int i = 0; i < 5; i++) v.st.beidou.sats[i].snr = bd[i];
+    ui::setGps(&v);
+    auto snap = [&](View vw, Theme t, bool metric, const char* f) {
+      v.seq++; nav.view = vw; ui::render(gs, nav, t, hist, metric); lv_refr_now(nullptr); dumpPpm(f); };
+    snap(View::GpsStatus, Theme::Day, false, "gps_status_day.ppm");
+    snap(View::GpsStatus, Theme::Night, true, "gps_status_night.ppm");
+    // Cameras page: invented cameras at {metres, true bearing}, nearest first.
+    v.camData = true; v.rangeLabel = "0.5 mi"; v.mode = HeadingMode::TruckUp;
+    const CameraHit h[] = {{205, 72, 1}, {390, 131, 1}, {610, 20, 1}, {640, 26, 1}, {742, 285, 1}};
+    v.n = buildArrows(h, 5, v.fix.courseDeg, v.arrows, GpsView::kMaxArrows);
+    snap(View::Cameras, Theme::Day, false, "cameras_day.ppm");
+    snap(View::Cameras, Theme::Night, true, "cameras_night_metric.ppm");
+    // An engine alarm must cover both pages: hold TRANS critical past the 4 s hold-off.
+    GaugeSet hot = gs; hot.g[(int)StatId::Trans].value = 270;
+    ui::suppressAlarms(false);
+    for (View vw : {View::GpsStatus, View::Cameras}) {
+      nav.view = vw;
+      for (int i = 0; i < 1500; i++) { v.seq++; ui::render(hot, nav, Theme::Day, hist, false); }
+      if (!ui::alarmShown()) { printf("ALARM NOT SHOWN over a GPS page\n"); return 1; }
+      lv_refr_now(nullptr);
+      dumpPpm(vw == View::Cameras ? "cameras_alarm.ppm" : "gps_status_alarm.ppm");
+    }
+    ui::suppressAlarms(true);
+    ui::render(gs, nav, Theme::Day, hist, false);
+    v.n = 0; snap(View::Cameras, Theme::Day, false, "cameras_none.ppm");
+    v.camData = false; snap(View::Cameras, Theme::Day, false, "cameras_nolist.ppm");
+    v.fix.valid = false; v.mode = HeadingMode::NorthUp; v.pos[0] = v.when[0] = 0;
+    snap(View::Cameras, Theme::Day, false, "cameras_nofix.ppm");
+    // The same page over a street map: invented streets, see demo_map.h.
+    {
+      static DemoMap io;
+      static MapStore store(io, malloc);
+      static LvMapFont font(lv_font_montserrat_14);
+      static MapRenderer rend(store, font, malloc);
+      static uint16_t px[MapRenderer::kW * MapRenderer::kH];
+      static GpsView::Dot dots[GpsView::kMaxDots];
+      static GpsView m;
+      m = GpsView();
+      m.silent = false; m.camData = true; m.rangeLabel = "0.25 mi"; m.mode = HeadingMode::TruckUp;
+      m.fix.valid = true; m.fix.satsUsed = 9;
+      snprintf(m.pos, sizeof m.pos, "%.4f, %.4f", DemoMap::kLat, DemoMap::kLon);
+      snprintf(m.when, sizeof m.when, "Thu 12/17 09:44 EST");
+      MapScene sc; sc.lat = DemoMap::kLat; sc.lon = DemoMap::kLon; sc.headingDeg = 20; sc.mPerPx = 1.6;
+      const CameraHit c[] = {{139, 60, 1}, {232, 316, 1}, {345, 176, 1}};
+      const uint8_t face[] = {20, 165, 175};                 // degrees / 2 each one faces
+      for (size_t i = 0; i < 3; i++) dots[i] = {(float)(c[i].bearingDeg - sc.headingDeg), (float)c[i].distM, 1, {face[i]}};
+      auto mapSnap = [&](size_t n, Theme t, const char* f) {
+        sc.night = t == Theme::Night;
+        if (!rend.draw(sc, px)) { printf("NO MAP DRAWN\n"); exit(1); }
+        m.map = px; m.mapW = MapRenderer::kW; m.mapH = MapRenderer::kH; m.mPerPx = sc.mPerPx; m.mapHeading = (float)sc.headingDeg;
+        m.warp = warpFor(sc, sc, MapRenderer::kW, MapRenderer::kH, 480, 320);
+        m.dots = dots; m.nDots = n; m.n = buildArrows(c, n, sc.headingDeg, m.arrows, GpsView::kMaxArrows);
+        m.seq = ++v.seq + 1000;
+        ui::setGps(&m); nav.view = View::Cameras;
+        ui::render(gs, nav, t, hist, false); lv_refr_now(nullptr); dumpPpm(f);
+      };
+      mapSnap(3, Theme::Day, "cameras_map_day.ppm");
+      mapSnap(3, Theme::Night, "cameras_map_night.ppm");
+      mapSnap(0, Theme::Day, "cameras_map_none.ppm");
+      ui::setGps(&v);
+    }
+    nav.view = View::Quad;
+  }
+
   // Boot splash — rendered last so nothing else disturbs the screen it loads.
   ui::showSplash(nav.rtcNow, nav.rtcValid);
   lv_refr_now(nullptr);
   dumpPpm("splash_day.ppm");
 
-  printf("wrote %d snapshots\n", readoutPageCount() + 13);
+  // --- Touch screens, for a gauge with no knob. The alarm checks count for the knob too: same screens.
+  {
+    ui::hideSplash();
+    ui::setKnob(false);
+    menuSetGps(true);
+    NavState n;
+    n.rtcNow = DateTime{2026, 12, 17, 9, 44, 0};
+    n.editDt = n.rtcNow; n.editField = 3; n.vehSel = 2; n.tank.sel = 1;
+    auto shot = [&](const char* name) {
+      ui::render(gs, n, Theme::Day, hist, false);
+      for (Theme t : {Theme::Day, Theme::Night}) {
+        char f[48];
+        snprintf(f, sizeof f, "touch_%s_%s.ppm", name, t == Theme::Day ? "day" : "night");
+        ui::showSettings(n, settings, t, "2026-11-20");
+        lv_refr_now(nullptr);
+        dumpPpm(f);
+      }
+    };
+    shot("gauges");                                       // no cursor box, no overlay
+    n.view = View::Menu;        shot("menu");
+    n.menuTop = 6;              shot("menu_more");
+    n.menu.armed = MenuItem::ForgetAdapter; shot("confirm");
+    n.menu.armed = MenuItem::COUNT;
+    n.view = View::TimeSet;     shot("clock");
+    n.view = View::VehiclePick; shot("vehicle");
+    n.view = View::TankPick;    shot("tank");
+    n.tank.editing = true;      shot("tank_custom");
+    n.view = View::AskUpdate;   shot("ask");
+    // An alarm must be on top of every one of them: compare with the alarm alone.
+    GaugeSet hot = gs; hot.g[(int)StatId::Trans].value = 270;
+    ui::suppressAlarms(false);
+    static lv_color_t want[480 * 320];
+    bool have = false;
+    for (View v : {View::Quad, View::Menu, View::TimeSet, View::VehiclePick, View::TankPick, View::AskUpdate}) {
+      n.view = v;
+      ui::showSettings(n, settings, Theme::Day, "2026-11-20");
+      for (int k = 0; k < 1500; k++) ui::render(hot, n, Theme::Day, hist, false);
+      lv_obj_invalidate(lv_layer_top());
+      lv_refr_now(nullptr);
+      if (!ui::alarmShown()) { printf("ALARM NOT SHOWN over a touch screen\n"); return 1; }
+      if (!have) { memcpy(want, fb, sizeof want); have = true; dumpPpm("touch_alarm.ppm"); }
+      else if (memcmp(want, fb, sizeof want)) { printf("ALARM COVERED by touch screen %d\n", (int)v); return 1; }
+    }
+    // The OBD link drops while it shows: main.cpp then draws the status card and does not
+    // call render(). The old alarm must go, or the gauge can not be used until a restart.
+    n.view = View::Quad;
+    for (int k = 0; k < 5; k++) { ui::showSettings(n, settings, Theme::Day, "2026-11-20"); ui::showStatus("Connecting to OBD...", Theme::Day); }
+    lv_refr_now(nullptr);
+    if (ui::alarmShown() || !memcmp(want, fb, sizeof want)) { printf("OLD ALARM STUCK after the link dropped\n"); return 1; }
+  }
+
+  printf("wrote %d snapshots\n", readoutPageCount() + 16);
   return 0;
 }
 

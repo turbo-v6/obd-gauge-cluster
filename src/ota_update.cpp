@@ -43,7 +43,7 @@ static_assert(sizeof(OTA_PUBKEY_PEM) > 64,
               "OTA_PUBKEY_PEM must hold a real EC P-256 public key (see ota_pubkey.h)");
 
 // Show a message and hold it long enough to read (terminal states).
-static void say(void (*pump)(const char*), const char* msg, uint32_t holdMs = 4000) {
+void say(void (*pump)(const char*), const char* msg, uint32_t holdMs) {
   Serial.printf("[OTA] %s\n", msg);
   pump(msg);
   uint32_t t0 = millis();
@@ -55,6 +55,16 @@ static void say(void (*pump)(const char*), const char* msg, uint32_t holdMs = 40
 // drawn, truck-observed on the dash's first Check update).
 static uint8_t s_buf[4096];
 
+bool releaseSignatureOk(const uint8_t hash[32], const uint8_t* sig, size_t len) {
+  mbedtls_pk_context pk;
+  mbedtls_pk_init(&pk);
+  const bool ok =
+      mbedtls_pk_parse_public_key(&pk, (const unsigned char*)OTA_PUBKEY_PEM, sizeof(OTA_PUBKEY_PEM)) == 0 &&
+      mbedtls_pk_verify(&pk, MBEDTLS_MD_SHA256, hash, 32, sig, len) == 0;
+  mbedtls_pk_free(&pk);
+  return ok;
+}
+
 // Verify an ECDSA-P256/SHA-256 signature (DER, from openssl dgst -sign) over
 // `manifest`/`mlen` using the compiled-in OTA_PUBKEY_PEM (ota_pubkey.h).
 // Returns true iff the signature is valid for that key. A missing or invalid
@@ -62,17 +72,9 @@ static uint8_t s_buf[4096];
 // file-scope static_assert above makes a real compiled-in key a build
 // requirement (see otaCheckUpdate).
 static bool otaVerifyManifest(const uint8_t* manifest, size_t mlen, const uint8_t* sig, size_t siglen) {
-  mbedtls_pk_context pk;
-  mbedtls_pk_init(&pk);
-  if (mbedtls_pk_parse_public_key(&pk, (const unsigned char*)OTA_PUBKEY_PEM, sizeof(OTA_PUBKEY_PEM)) != 0) {
-    mbedtls_pk_free(&pk);
-    return false;
-  }
   uint8_t h[32];
   mbedtls_sha256(manifest, mlen, h, 0);   // 0 = SHA-256 (not 224)
-  int rc = mbedtls_pk_verify(&pk, MBEDTLS_MD_SHA256, h, sizeof h, sig, siglen);
-  mbedtls_pk_free(&pk);
-  return rc == 0;
+  return releaseSignatureOk(h, sig, siglen);
 }
 
 // Defined in main.cpp, next to the other stack-instrumentation persist
@@ -95,7 +97,7 @@ static size_t largestFreeBlock() {
   return heap_caps_get_largest_free_block(MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL);
 }
 
-static bool joinKnownWifi(void (*pump)(const char*), char* ssidOut, size_t ssidN) {
+bool joinKnownWifi(void (*pump)(const char*), char* ssidOut, size_t ssidN) {
   WifiCredList list;
   credLoad(list);
   if (list.n == 0) { say(pump, "Update: no WiFi saved\nRun 'WiFi setup' first"); return false; }
